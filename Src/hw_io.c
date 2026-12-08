@@ -107,6 +107,12 @@ static void HwIO_InitUart1(void)
 
 static void HwIO_InitI2c1(void)
 {
+    /* STM32F4 Errata: 通过 RCC 强制复位 I2C1 清除初始化瞬间的虚假 BUSY=1 锁存 */
+    __HAL_RCC_I2C1_CLK_ENABLE();
+    __HAL_RCC_I2C1_FORCE_RESET();
+    __NOP(); __NOP(); __NOP(); __NOP();
+    __HAL_RCC_I2C1_RELEASE_RESET();
+
     g_hi2c1.Instance = I2C1;
     g_hi2c1.Init.ClockSpeed = 100000U;
     g_hi2c1.Init.DutyCycle = I2C_DUTYCYCLE_2;
@@ -114,7 +120,7 @@ static void HwIO_InitI2c1(void)
     g_hi2c1.Init.AddressingMode = I2C_ADDRESSINGMODE_7BIT;
     g_hi2c1.Init.DualAddressMode = I2C_DUALADDRESS_DISABLED;
     g_hi2c1.Init.OwnAddress2 = 0U;
-    g_hi2c1.Init.GeneralCallMode = I2C_GENERALCALL_DISABLED;
+    g_hi2c1.Init.GeneralCallMode = I2C_GENERALCALL_ENABLED;
     g_hi2c1.Init.NoStretchMode = I2C_NOSTRETCH_DISABLED;
     (void)HAL_I2C_Init(&g_hi2c1);
 }
@@ -172,9 +178,7 @@ static uint8_t HwIO_I2cBusReadyOrRecover(void)
 
     if (__HAL_I2C_GET_FLAG(&g_hi2c1, I2C_FLAG_BUSY) != RESET)
     {
-        /* 执行一次硬件 SWRST 尝试释放被拉死的总线 */
-        SET_BIT(g_hi2c1.Instance->CR1, I2C_CR1_SWRST);
-        CLEAR_BIT(g_hi2c1.Instance->CR1, I2C_CR1_SWRST);
+        /* 通过 RCC 强制复位释放虚假 BUSY 锁存 */
         HwIO_InitI2c1();
 
         if (__HAL_I2C_GET_FLAG(&g_hi2c1, I2C_FLAG_BUSY) != RESET)
