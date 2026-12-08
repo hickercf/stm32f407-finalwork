@@ -37,7 +37,7 @@ static volatile uint8_t s_uart_cmd_ready = 0U;
 static volatile uint8_t s_uart_cmd_char = 0U;
 
 static uint8_t s_zlg_online = 1U;
-static uint8_t s_zlg_err_cnt = 0U;
+static uint32_t s_zlg_retry_after_ms = 0U;
 
 /* ======================== 内部外设初始化辅助函数 ========================== */
 
@@ -158,70 +158,94 @@ static void HwIO_InitAdc3(void)
 }
 
 /**
-  * @brief  带超时与有限次重试的 ZLG7290 I2C 读函数（改进官方例程 while 死等缺陷）
+  * @brief  快速检查 I2C1 总线状态，避免 2015 HAL 库内部 I2C_TIMEOUT_BUSY_FLAG(10s) 硬编码卡顿
+  */
+static uint8_t HwIO_I2cBusReadyOrRecover(void)
+{
+    uint32_t now = HAL_GetTick();
+
+    /* 若检测到 ZLG7290 离线，按 2 秒退避周期重探，防止主循环被 I2C 超时拖慢 */
+    if ((s_zlg_online == 0U) && ((int32_t)(now - s_zlg_retry_after_ms) < 0))
+    {
+        return 0U;
+    }
+
+    if (__HAL_I2C_GET_FLAG(&g_hi2c1, I2C_FLAG_BUSY) != RESET)
+    {
+        /* 执行一次硬件 SWRST 尝试释放被拉死的总线 */
+        SET_BIT(g_hi2c1.Instance->CR1, I2C_CR1_SWRST);
+        CLEAR_BIT(g_hi2c1.Instance->CR1, I2C_CR1_SWRST);
+        HwIO_InitI2c1();
+
+        if (__HAL_I2C_GET_FLAG(&g_hi2c1, I2C_FLAG_BUSY) != RESET)
+        {
+            s_zlg_online = 0U;
+            s_zlg_retry_after_ms = now + 2000U;
+            return 0U;
+        }
+    }
+    return 1U;
+}
+
+/**
+  * @brief  带总线预检、超时与离线退避的 ZLG7290 I2C 读函数
   */
 static uint8_t HwIO_ZlgRead(uint8_t reg_addr, uint8_t *buf, uint8_t len)
 {
-    uint8_t retry;
-
-    for (retry = 0U; retry < APP_I2C_MAX_RETRY; retry++)
+    if (HwIO_I2cBusReadyOrRecover() == 0U)
     {
-        if (HAL_I2C_Mem_Read(&g_hi2c1,
-                             APP_ZLG7290_ADDR_READ,
-                             reg_addr,
-                             I2C_MEMADD_SIZE_8BIT,
-                             buf,
-                             len,
-                             APP_I2C_TIMEOUT_MS) == HAL_OK)
-        {
-            s_zlg_online = 1U;
-            s_zlg_err_cnt = 0U;
-            return 1U;
-        }
+        return 0U;
     }
 
-    if (s_zlg_err_cnt < 10U)
+    if (HAL_I2C_Mem_Read(&g_hi2c1,
+                         APP_ZLG7290_ADDR_READ,
+                         reg_addr,
+                         I2C_MEMADD_SIZE_8BIT,
+                         buf,
+                         len,
+                         APP_I2C_TIMEOUT_MS) == HAL_OK)
     {
-        s_zlg_err_cnt++;
+        s_zlg_online = 1U;
+        return 1U;
     }
-    if (s_zlg_err_cnt >= 3U)
-    {
-        s_zlg_online = 0U;
-    }
+
+    /* 失败后立即软复位释放 I2C 总线并进入 2 秒离线退避，彻底杜绝 10s BUSY 卡顿 */
+    SET_BIT(g_hi2c1.Instance->CR1, I2C_CR1_SWRST);
+    CLEAR_BIT(g_hi2c1.Instance->CR1, I2C_CR1_SWRST);
+    HwIO_InitI2c1();
+    s_zlg_online = 0U;
+    s_zlg_retry_after_ms = HAL_GetTick() + 2000U;
     return 0U;
 }
 
 /**
-  * @brief  带超时与有限次重试的 ZLG7290 I2C 写函数（无阻塞 HAL_Delay）
+  * @brief  带总线预检、超时与离线退避的 ZLG7290 I2C 写函数
   */
 static uint8_t HwIO_ZlgWrite(uint8_t reg_addr, const uint8_t *buf, uint8_t len)
 {
-    uint8_t retry;
-
-    for (retry = 0U; retry < APP_I2C_MAX_RETRY; retry++)
+    if (HwIO_I2cBusReadyOrRecover() == 0U)
     {
-        if (HAL_I2C_Mem_Write(&g_hi2c1,
-                              APP_ZLG7290_ADDR_WRITE,
-                              reg_addr,
-                              I2C_MEMADD_SIZE_8BIT,
-                              (uint8_t *)buf,
-                              len,
-                              APP_I2C_TIMEOUT_MS) == HAL_OK)
-        {
-            s_zlg_online = 1U;
-            s_zlg_err_cnt = 0U;
-            return 1U;
-        }
+        return 0U;
     }
 
-    if (s_zlg_err_cnt < 10U)
+    if (HAL_I2C_Mem_Write(&g_hi2c1,
+                          APP_ZLG7290_ADDR_WRITE,
+                          reg_addr,
+                          I2C_MEMADD_SIZE_8BIT,
+                          (uint8_t *)buf,
+                          len,
+                          APP_I2C_TIMEOUT_MS) == HAL_OK)
     {
-        s_zlg_err_cnt++;
+        s_zlg_online = 1U;
+        return 1U;
     }
-    if (s_zlg_err_cnt >= 3U)
-    {
-        s_zlg_online = 0U;
-    }
+
+    /* 失败后立即软复位释放 I2C 总线并进入 2 秒离线退避，彻底杜绝 10s BUSY 卡顿 */
+    SET_BIT(g_hi2c1.Instance->CR1, I2C_CR1_SWRST);
+    CLEAR_BIT(g_hi2c1.Instance->CR1, I2C_CR1_SWRST);
+    HwIO_InitI2c1();
+    s_zlg_online = 0U;
+    s_zlg_retry_after_ms = HAL_GetTick() + 2000U;
     return 0U;
 }
 
