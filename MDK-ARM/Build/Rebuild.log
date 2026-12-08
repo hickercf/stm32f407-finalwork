@@ -1,0 +1,6 @@
+*** Target 'FinalWork_Level0'  - Device Family 'Cortex-M4', default ARM-Compiler version 'V5.06 update 3 (build 300)' is not available.
+*** Please review the installed ARM Compiler Versions:
+   'Manage Project Items - Folders/Extensions' to manage ARM Compiler Versions.
+   'Options for Target - Target' to select an ARM Compiler Version for the target.
+*** Rebuild aborted.
+Build Time Elapsed:  00:00:00

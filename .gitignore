@@ -1,0 +1,18 @@
+# Keil MDK 编译中间文件与个人界面状态
+MDK-ARM/Build/Obj/
+MDK-ARM/Build/*.o
+MDK-ARM/Build/*.d
+MDK-ARM/Build/*.crf
+MDK-ARM/Build/*.dep
+MDK-ARM/Build/*.lnp
+MDK-ARM/Build/*.htm
+MDK-ARM/Build/*.build_log.htm
+MDK-ARM/Build/*.sct
+MDK-ARM/DebugConfig/
+MDK-ARM/*.uvoptx
+MDK-ARM/*.uvguix.*
+MDK-ARM/JLinkLog.txt
+*.bak
+*.tmp
+.DS_Store
+Thumbs.db
