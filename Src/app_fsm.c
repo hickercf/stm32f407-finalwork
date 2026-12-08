@@ -253,6 +253,60 @@ void AppFsm_ProcessInputEvents(const HwInputSnapshot_t *in)
     }
 }
 
+/**
+  * @brief  内部辅助：纯函数状态转移计算（供两次独立计算比对使用，防故障注入）
+  */
+static AppState_t AppFsm_ComputeNextState(AppState_t cur_state,
+                                          uint32_t sample_mv,
+                                          uint32_t warn_th,
+                                          uint32_t alarm_th)
+{
+    switch (cur_state)
+    {
+        case APP_STATE_INIT:
+            return APP_STATE_NORMAL;
+
+        case APP_STATE_NORMAL:
+            if (sample_mv >= alarm_th)
+            {
+                return APP_STATE_ALARM;
+            }
+            if (sample_mv >= warn_th)
+            {
+                return APP_STATE_WARN;
+            }
+            return APP_STATE_NORMAL;
+
+        case APP_STATE_WARN:
+            if (sample_mv >= alarm_th)
+            {
+                return APP_STATE_ALARM;
+            }
+            if ((sample_mv + APP_HYSTERESIS_MV) < warn_th)
+            {
+                return APP_STATE_NORMAL;
+            }
+            return APP_STATE_WARN;
+
+        case APP_STATE_ALARM:
+            if ((sample_mv + APP_HYSTERESIS_MV) < warn_th)
+            {
+                return APP_STATE_NORMAL;
+            }
+            if ((sample_mv + APP_HYSTERESIS_MV) < alarm_th)
+            {
+                return APP_STATE_WARN;
+            }
+            return APP_STATE_ALARM;
+
+        case APP_STATE_FAULT:
+            return APP_STATE_FAULT;
+
+        default:
+            return APP_STATE_FAULT;
+    }
+}
+
 void AppFsm_StepStateMachine(const HwInputSnapshot_t *in)
 {
     uint32_t st_u32 = (uint32_t)APP_STATE_NORMAL;
@@ -261,6 +315,8 @@ void AppFsm_StepStateMachine(const HwInputSnapshot_t *in)
     uint32_t ch = 0U;
     uint32_t sample_mv;
     AppState_t cur_state;
+    AppState_t next_calc_1;
+    AppState_t next_calc_2;
     AppState_t next_state;
     uint32_t relay_cmd = 0U;
 
@@ -269,7 +325,7 @@ void AppFsm_StepStateMachine(const HwInputSnapshot_t *in)
         return;
     }
 
-    /* 读取全部关键受保护数据单元，若发现三副本均损坏则立即切入安全降级态 */
+    /* 读取全部关键受保护数据单元，若发现严重损坏则立即切入安全降级态 */
     if ((SafeData_Read(DATA_ID_APP_STATE, &st_u32) == SAFE_ERR_FATAL) ||
         (SafeData_Read(DATA_ID_ALARM_TH_MV, &alarm_th) == SAFE_ERR_FATAL) ||
         (SafeData_Read(DATA_ID_WARN_TH_MV, &warn_th) == SAFE_ERR_FATAL) ||
@@ -287,59 +343,24 @@ void AppFsm_StepStateMachine(const HwInputSnapshot_t *in)
     (void)SafeData_Write(DATA_ID_ADC_RAW_MV, sample_mv);
 
     cur_state = (AppState_t)st_u32;
-    next_state = cur_state;
 
-    /* 状态转移逻辑（带回差 APP_HYSTERESIS_MV 防阈值边缘抖动） */
-    switch (cur_state)
+    /* 多次计算与执行冗余：两次独立计算下一状态并交叉比对，防主动故障注入篡改判决 */
+    next_calc_1 = AppFsm_ComputeNextState(cur_state, sample_mv, warn_th, alarm_th);
+    AntiAttack_RandomDummyOps();
+    next_calc_2 = AppFsm_ComputeNextState(cur_state, sample_mv, warn_th, alarm_th);
+
+    if (next_calc_1 == next_calc_2)
     {
-        case APP_STATE_INIT:
-            next_state = APP_STATE_NORMAL;
-            break;
-
-        case APP_STATE_NORMAL:
-            if (sample_mv >= alarm_th)
-            {
-                next_state = APP_STATE_ALARM;
-                s_rt.alarm_silenced = 0U;
-            }
-            else if (sample_mv >= warn_th)
-            {
-                next_state = APP_STATE_WARN;
-            }
-            break;
-
-        case APP_STATE_WARN:
-            if (sample_mv >= alarm_th)
-            {
-                next_state = APP_STATE_ALARM;
-                s_rt.alarm_silenced = 0U;
-            }
-            else if ((sample_mv + APP_HYSTERESIS_MV) < warn_th)
-            {
-                next_state = APP_STATE_NORMAL;
-            }
-            break;
-
-        case APP_STATE_ALARM:
-            if ((sample_mv + APP_HYSTERESIS_MV) < warn_th)
-            {
-                next_state = APP_STATE_NORMAL;
-            }
-            else if ((sample_mv + APP_HYSTERESIS_MV) < alarm_th)
-            {
-                next_state = APP_STATE_WARN;
-            }
-            break;
-
-        case APP_STATE_FAULT:
-            /* 故障安全降级态保持锁定，等待人工按键确认或热复位 */
-            next_state = APP_STATE_FAULT;
-            break;
-
-        default:
-            /* 软件陷阱：非法状态枚举强制切入安全降级态 */
-            next_state = APP_STATE_FAULT;
-            break;
+        next_state = next_calc_1;
+        if ((next_state == APP_STATE_ALARM) && (cur_state != APP_STATE_ALARM))
+        {
+            s_rt.alarm_silenced = 0U;
+        }
+    }
+    else
+    {
+        /* 两次独立计算不一致，判定疑似遭受瞬态干扰/攻击，保持原态不盲目动作 */
+        next_state = cur_state;
     }
 
     /*
@@ -471,7 +492,7 @@ void AppFsm_FormatStatusReport(char *buf, uint32_t buf_size,
     (void)SafeData_Read(DATA_ID_LAST_ATTACK_SEED, &seed);
 
     (void)snprintf(buf, buf_size,
-        "[%lu ms] Boot=%s(W=%lu) | CH%lu=%lu mV Th=%lu mV | State=%s Relay=%lu | ECC_Fix=%lu | Page=%lu ZLG=%u | Seq=%s Rand=0x%04lX\r\n",
+        "[%lu ms] Boot=%s(W=%lu) | CH%lu=%lu mV Th=%lu mV | State=%s Relay=%lu | ECC=%lu FlowErr=%lu | Seq=%s Rand=0x%04lX\r\n",
         (unsigned long)in->now_ms,
         (binfo->boot_type == BOOT_TYPE_WARM) ? "WARM" : "COLD",
         (unsigned long)warm,
@@ -481,8 +502,7 @@ void AppFsm_FormatStatusReport(char *buf, uint32_t buf_size,
         AppFsm_StateName((AppState_t)st_u32),
         (unsigned long)relay,
         (unsigned long)ecc,
-        (unsigned long)page,
-        (unsigned int)in->zlg_online,
+        (unsigned long)AntiAttack_GetFlowFaultCount(),
         (task_seq != (const char *)0) ? task_seq : "-",
         (unsigned long)(seed & 0xFFFFUL));
 }

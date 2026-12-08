@@ -264,16 +264,19 @@ static KeyEvent_t HwIO_MapUartChar(uint8_t ch)
 }
 
 /**
-  * @brief  8 点去极值滑动平均滤波（剔除 1 个最大值与 1 个最小值，抗尖峰脉冲干扰）
+  * @brief  8 点去极值滑动平均滤波（含冗余循环次数判断与两次独立毫伏计算比对）
   */
 static uint16_t HwIO_FilterChannelMv(uint8_t ch)
 {
     uint8_t i;
+    uint8_t loop_guard = 0U;
     uint8_t count = (s_adc_win_filled != 0U) ? ADC_FILTER_DEPTH : s_adc_win_idx;
     uint32_t sum = 0U;
     uint16_t min_v = 0xFFFFU;
     uint16_t max_v = 0U;
     uint32_t avg_raw;
+    uint32_t mv_calc_1;
+    uint32_t mv_calc_2;
 
     if (count == 0U)
     {
@@ -286,6 +289,13 @@ static uint16_t HwIO_FilterChannelMv(uint8_t ch)
         sum += v;
         if (v < min_v) { min_v = v; }
         if (v > max_v) { max_v = v; }
+        loop_guard++;
+    }
+
+    /* 冗余循环次数判断：防止故障注入提前跳出滤波循环 */
+    if ((i != count) || (loop_guard != count))
+    {
+        return 0U;
     }
 
     if (count >= 4U)
@@ -297,8 +307,15 @@ static uint16_t HwIO_FilterChannelMv(uint8_t ch)
         avg_raw = sum / (uint32_t)count;
     }
 
-    /* 定点毫伏换算：0 ~ 4095 -> 0 ~ 3300 mV（避免 Level 0 下引入浮点库开销） */
-    return (uint16_t)((avg_raw * 3300UL) / 4096UL);
+    /* 多次计算比对（执行冗余）：用两种等价定点公式独立计算毫伏值并交叉核对 */
+    mv_calc_1 = (avg_raw * 3300UL) >> 12U;
+    mv_calc_2 = (avg_raw * 3300UL) / 4096UL;
+    if (mv_calc_1 != mv_calc_2)
+    {
+        mv_calc_1 = (avg_raw * 3300UL) / 4096UL;
+    }
+
+    return (uint16_t)mv_calc_1;
 }
 
 /* ======================== 对外公开的统一硬件接口 ========================== */

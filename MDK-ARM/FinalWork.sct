@@ -1,7 +1,10 @@
 ; ******************************************************************************
 ; FinalWork.sct - STM32F407IGTx 分散加载脚本
-; 在 SRAM 末尾划分 1KB UNINIT 保留区 (0x2001FC00 ~ 0x2001FFFF)
-; 用于存放热启动魔数与三模冗余安全数据单元，保证热复位时不被 __main 清零。
+; 在 SRAM 末尾划分 3 个物理空间隔离的 UNINIT 保留区（间隔 320 字节 = 0x140）：
+;   - RW_NOINIT_A : 0x2001FC00 (Bank A: 原码 + 校验码)
+;   - RW_NOINIT_B : 0x2001FD40 (Bank B: 反码 + 校验码)
+;   - RW_NOINIT_C : 0x2001FE80 (Bank C: 异或盐编码 + 校验码)
+; 满足：多编码备份（注意物理空间距离）与热启动现场保留。
 ; ******************************************************************************
 
 LR_IROM1 0x08000000 0x00100000  {    ; 1 MB Flash
@@ -16,8 +19,18 @@ LR_IROM1 0x08000000 0x00100000  {    ; 1 MB Flash
     .ANY (+RW +ZI)
   }
 
-  ; 热启动保留 RAM 区 (1 KB: 0x2001FC00 ~ 0x2001FFFF, UNINIT 不清零)
-  RW_NOINIT 0x2001FC00 UNINIT 0x00000400  {
-    *(.bss.noinit)
+  ; 物理隔离保留区 A (0x2001FC00 ~ 0x2001FD3F, 320 Bytes, UNINIT)
+  RW_NOINIT_A 0x2001FC00 UNINIT 0x00000140  {
+    *(.bss.noinit_a)
+  }
+
+  ; 物理隔离保留区 B (0x2001FD40 ~ 0x2001FE7F, 320 Bytes, UNINIT)
+  RW_NOINIT_B 0x2001FD40 UNINIT 0x00000140  {
+    *(.bss.noinit_b)
+  }
+
+  ; 物理隔离保留区 C (0x2001FE80 ~ 0x2001FFFF, 384 Bytes, UNINIT)
+  RW_NOINIT_C 0x2001FE80 UNINIT 0x00000180  {
+    *(.bss.noinit_c)
   }
 }

@@ -1,12 +1,12 @@
 /**
   ******************************************************************************
   * @file    safe_data.h
-  * @brief   容错数据单元及三模冗余(TMR)读写与自动修复接口
-  * @note    对应综合实验要求 #2 与注意事项 #2：
-  *          - 所有关键运行数据存放在 NOINIT 保留区（支持热启动现场恢复）
-  *          - 每个数据单元保存 3 份分散副本（A 原码、B 原码、C 反码）
-  *          - 读函数执行三取二表决并自动修复单份损坏副本
-  *          - 写函数执行合法范围校验、三份同步写入与回读校验
+  * @brief   容错数据单元（数据+校验码、三编码物理隔离备份）、堆栈检查与内存清理
+  * @note    对应综合实验要求 #2、注意事项 #2 及 RAM/程序存储器规范：
+  *          - 每个数据单元包含“编码数据 + CRC校验码”
+  *          - 3 份副本采用不同编码（原码 / 反码 / 异或盐编码），并由分散加载脚本
+  *            分别安置于 0x2001FC00 / 0x2001FD40 / 0x2001FE80（物理间距 320 字节）
+  *          - 提供堆栈哨兵检查与安全内存清理接口
   ******************************************************************************
   */
 
@@ -39,56 +39,63 @@ typedef enum {
 /** @brief 安全数据读写操作返回码 */
 typedef enum {
     SAFE_OK = 0,                 /*!< 三份完全一致 / 写入校验通过 */
-    SAFE_RECOVERED = 1,          /*!< 发现 1 份副本损坏，已三取二表决并原地修复 */
+    SAFE_RECOVERED = 1,          /*!< 发现 1 份副本或校验码损坏，已表决并原地修复 */
     SAFE_ERR_RANGE = 2,          /*!< 写入值超出合法范围，拒绝写入 */
     SAFE_ERR_PARAM = 3,          /*!< 参数或 ID 非法 */
-    SAFE_ERR_FATAL = 4           /*!< 三份副本均不一致（严重数据损坏） */
+    SAFE_ERR_FATAL = 4           /*!< 多份副本均损坏（严重数据损坏） */
 } SafeDataStatus_t;
 
 /**
-  * @brief  检查 NOINIT 保留区中的热启动魔数是否有效（三模冗余校验）
+  * @brief  检查 NOINIT 物理隔离保留区中的热启动特征字是否有效
   * @retval 1 = 有效（允许热启动恢复），0 = 无效（需执行冷启动初始化）
   */
 uint8_t SafeData_IsMagicValid(void);
 
 /**
-  * @brief  写入热启动魔数（冷启动初始化完成后调用）
+  * @brief  写入热启动特征字（三编码 + 校验码）
   */
 void SafeData_WriteMagic(void);
 
 /**
-  * @brief  冷启动时用默认安全值初始化全部数据单元
+  * @brief  冷启动时先清理保留区内存，再用默认安全值初始化全部数据单元
   */
 void SafeData_InitDefaults(void);
 
 /**
-  * @brief  读取受保护的数据单元（三取二表决 + 自动修复损坏副本）
-  * @param  id       数据单元编号
-  * @param  out_val  输出表决结果指针
-  * @retval SafeDataStatus_t
+  * @brief  读取受保护的数据单元（独立校验码核对 + 三取二表决 + 自动修复）
   */
 SafeDataStatus_t SafeData_Read(SafeDataId_t id, uint32_t *out_val);
 
 /**
-  * @brief  写入受保护的数据单元（合法范围检查 + 三副本写入 + 回读校验）
-  * @param  id       数据单元编号
-  * @param  new_val  待写入值
-  * @retval SafeDataStatus_t
+  * @brief  写入受保护的数据单元（范围检查 + 三编码写入 + 写后回读校验）
   */
 SafeDataStatus_t SafeData_Write(SafeDataId_t id, uint32_t new_val);
 
 /**
-  * @brief  巡检全部数据单元，统计并尝试自动修复单点翻转
-  * @retval SAFE_OK / SAFE_RECOVERED / SAFE_ERR_FATAL
+  * @brief  巡检全部数据单元（含冗余循环次数判断），自动修复单点翻转
   */
 SafeDataStatus_t SafeData_VerifyAll(void);
 
 /**
   * @brief  故障注入测试接口：故意破坏指定数据单元的一份备份，用于演示自动修复
-  * @param  id        目标数据单元
-  * @param  bank_idx  破坏哪一份副本 (0=BankA, 1=BankB, 2=BankC_Inv)
   */
 void SafeData_InjectSingleBitFault(SafeDataId_t id, uint8_t bank_idx);
+
+/**
+  * @brief  安全内存清理函数（使用 volatile 防止编译器优化消除，用于敏感缓冲清零）
+  */
+void SafeData_SecureMemZero(volatile void *ptr, uint32_t len);
+
+/**
+  * @brief  初始化堆栈哨兵魔数（在启动时调用）
+  */
+void SafeData_StackGuardInit(void);
+
+/**
+  * @brief  周期检查堆栈哨兵是否被踩踏以及当前 MSP 是否在合法 RAM 范围内
+  * @retval 1 = 堆栈完好，0 = 疑似栈溢出或内存踩踏
+  */
+uint8_t SafeData_StackGuardCheck(void);
 
 #ifdef __cplusplus
 }
