@@ -46,6 +46,8 @@ int main(void)
 
     /* 1. 底层 HAL 与 168MHz / 48MHz(RNG) 系统时钟配置 */
     HAL_Init();
+    /* 允许 Sleep(__WFI) 休眠模式下保持 SWD 调试连接，便于在线单步调试与内存观测 */
+    HAL_DBGMCU_EnableDBGSleepMode();
     SystemClock_Config();
 
     /* 2. 冷（带休眠延时）/ 热启动判定与安全数据初始化/恢复 */
